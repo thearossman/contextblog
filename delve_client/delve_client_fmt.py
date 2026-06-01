@@ -89,19 +89,31 @@ def print_http_response_sent(client: DelveClient, goroutine_id: int) -> None:
 
 """
 Print the HTTP response received by the client.
-Assumes this is called at a return breakpoint on readResponse and
-`resp *http.Response` is in frame 0.
+Assumes this is called at an entry breakpoint on net/http.redirectBehavior,
+which takes resp *Response as an explicit argument. Finds it by type so
+the code is independent of the argument's exact parameter name.
 """
 def print_http_response_recvd(client: DelveClient, goroutine_id: int) -> None:
     print("\n┌─ HTTP Response (received) ───────────────────────────────────")
 
-    for expr in ["resp.Status", "resp.StatusCode", "resp.Proto", "resp.Header"]:
+    all_vars = get_all_frame_vars(client, goroutine_id, 0)
+    resp_var = next(
+        (v for v in all_vars if v.get("type") in ("*net/http.Response", "net/http.Response")),
+        None,
+    )
+    if resp_var is None:
+        print("│  (no *http.Response variable found in frame 0)")
+        print("└──────────────────────────────────────────────────────────────")
+        return
+
+    vname = resp_var.get("name", "")
+    for field in ["Status", "StatusCode", "Proto", "Header"]:
         try:
-            result = client.eval_variable(goroutine_id, 0, expr)
+            result = client.eval_variable(goroutine_id, 0, f"{vname}.{field}")
             v = result.get("Variable") or {}
-            print(f"│  {expr:<26} = {flat_value(v)}")
+            print(f"│  resp.{field:<21} = {flat_value(v)}")
         except Exception as e:
-            print(f"│  {expr}: {e}")
+            print(f"│  resp.{field:<21}: {e}")
 
     print("└──────────────────────────────────────────────────────────────")
 

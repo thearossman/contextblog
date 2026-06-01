@@ -44,7 +44,7 @@ def set_http_breakpoints(client: DelveClient) -> HttpBreakpointIDs:
     req_receive_bp_ids       = set_breakpoints_for(client, HTTP_RECEIVE_FUNC,  "req-received")
     req_send_bp_ids          = set_breakpoints_for(client, HTTP_SEND_FUNC,     "req-sent")
     resp_send_bp_ids      = set_breakpoints_for(client, HTTP_RESPONSE_FUNC, "resp-sent")
-    resp_recv_bp_ids = set_return_breakpoints_for(client, HTTP_RECV_RESPONSE_FUNC, "resp-received")
+    resp_recv_bp_ids = set_breakpoints_for(client, HTTP_RECV_RESPONSE_FUNC, "resp-received")
     return HttpBreakpointIDs(req_receive_bp_ids, req_send_bp_ids, resp_send_bp_ids, resp_recv_bp_ids)
 
 

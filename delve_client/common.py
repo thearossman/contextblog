@@ -22,11 +22,15 @@ HTTP_SEND_FUNC = "net/http.(*Transport).roundTrip"
 # contains code and original request.
 HTTP_RESPONSE_FUNC = "net/http.(*response).WriteHeader"
 
-# Inbound response received. Fires when response header read.
-# At the start of this function, the response is not yet available;
-# we need to step through to read the actual HTTP response.
-# TODO: can we change this?
-HTTP_RECV_RESPONSE_FUNC = "net/http.(*persistConn).readResponse"
+# Inbound response received.
+# Hooks net/http.redirectBehavior, which is called inside (*Client).do for
+# every valid HTTP response (200, 4xx, 5xx, …) immediately after send()
+# returns. It takes resp *Response as an explicit argument, so the value is
+# live at function entry and always readable — no return-value / DWARF
+# dead-range issues. Note: network-level failures (connection refused,
+# timeout) cause an early return from (*Client).do before this call, so
+# those are not captured here.
+HTTP_RECV_RESPONSE_FUNC = "net/http.redirectBehavior"
 
 
 # --------------------------------------------
