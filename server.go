@@ -44,9 +44,15 @@ func handleSearch(w http.ResponseWriter, req *http.Request) {
 	if err == nil {
 		// The request has a timeout, so create a context that is
 		// canceled automatically when the timeout expires.
-		ctx, cancel = context.WithTimeout(context.Background(), timeout)
+
+		// Note: the code originally created a new context here from `context.Background()`;
+		// we've updated this to use the same (parent) context as the request.
+		// If the request is cancelled or times out, the search will also be cancelled.
+		// Original: ctx, cancel = context.WithTimeout(context.Background(), timeout)
+		ctx, cancel = context.WithTimeout(req.Context(), timeout)
 	} else {
-		ctx, cancel = context.WithCancel(context.Background())
+		// Original: ctx, cancel = context.WithCancel(context.Background())
+		ctx, cancel = context.WithCancel(req.Context())
 	}
 	defer cancel() // Cancel ctx as soon as handleSearch returns.
 
