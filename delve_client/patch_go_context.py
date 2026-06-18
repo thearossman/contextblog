@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """
+NOTE: DO NOT USE THIS SCRIPT.
+Keeping it in the repo in case the approach using memory addresses doesn't work.
+
 patch_go_context.py
 
 Script to patch Go stdlib. With this patch, every call to context.Background()

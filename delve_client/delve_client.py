@@ -90,6 +90,48 @@ def find_and_print_context(client: DelveClient, goroutine_id: int) -> None:
 
     print("└──────────────────────────────────────────────────────────────")
 
+"""
+TODO there must be a better way to do this?
+List of all of the pointers to a parent context.
+Must be called iteratively, where `cur` is the path to the current
+context variable being probed.
+"""
+_PARENT_POINTERS = [
+    lambda cur: f"({cur}).(*context.valueCtx).Context",
+    lambda cur: f"({cur}).(*context.cancelCtx).Context",
+    lambda cur: f"({cur}).(*context.timerCtx).cancelCtx.Context",
+]
+
+"""
+Walk a context chain until reaching a Background or TODO root, then print its address.
+Handles valueCtx, cancelCtx, and timerCtx links in the chain.
+"""
+def find_and_print_root_context(
+        client: DelveClient,
+        goroutine_id: int,
+        frame_id: int,
+        expr: str,
+        indent: str = "   ",
+) -> None:
+    cur = expr
+    for _ in range(20):
+        for get_parent in _PARENT_POINTERS:
+            try:
+                next_expr = get_parent(cur)
+                client.eval_variable(goroutine_id, frame_id, next_expr)
+                cur = next_expr
+                break
+            except Exception:
+                continue
+        else:
+            try:
+                v = (client.eval_variable(goroutine_id, frame_id, cur).get("Variable") or {})
+                addr = v.get("addr", 0)
+                print(f"{indent}root context @ {f'0x{addr:x}' if addr else '?'}")
+            except Exception:
+                pass
+            return
+
 
 """
 Helper for `find_and_print_context` for a single frame. :
@@ -110,6 +152,7 @@ def _find_and_print_context(
         if ty.lstrip("*") in CONTEXT_TYPES:
             print(f"Context variable found: {v.get('name')}  ({v.get('type')})")
             print_variable(v, "  ", "    ")
+            find_and_print_root_context(client, goroutine_id, frame_id, v.get('name'))
             return True
 
     # Strategy 2: *http.Request argument — read its embedded .ctx.
@@ -124,6 +167,7 @@ def _find_and_print_context(
                     print(f"└─ Context from {vname}.ctx in frame {frame_id}: {func_name}")
                     print(f"   type: {ctx_v.get('type')}")
                     print_variable(ctx_v, "   ", "     ")
+                    find_and_print_root_context(client, goroutine_id, frame_id, f"{vname}.ctx")
                     return True
             except Exception:
                 pass
@@ -141,6 +185,7 @@ def _find_and_print_context(
                     print(f"└─ Context from {vname}.req.ctx in frame {frame_id}: {func_name}")
                     print(f"   type: {ctx_v.get('type')}")
                     print_variable(ctx_v, "   ", "     ")
+                    find_and_print_root_context(client, goroutine_id, frame_id, f"{vname}.req.ctx")
                     return True
             except Exception:
                 pass
@@ -161,6 +206,7 @@ def _find_and_print_context(
                             f"in frame {frame_id}: {func_name}")
                     print(f"   type: {ctx_v.get('type')}")
                     print_variable(ctx_v, "   ", "     ")
+                    find_and_print_root_context(client, goroutine_id, frame_id, f"{vname}.treq.Request.ctx")
                     return True
             except Exception:
                 pass
