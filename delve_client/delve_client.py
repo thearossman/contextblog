@@ -20,6 +20,7 @@ Terminal 3 (for the ContextBlog example): make a request to the target server
 """
 
 import argparse
+import json
 import sys
 
 from delve_client_rpc import *
@@ -214,6 +215,129 @@ def _find_and_print_context(
     return False # No context found in this frame
 
 
+def _collect_root_context_addr(
+        client: DelveClient,
+        goroutine_id: int,
+        frame_id: int,
+        expr: str,
+) -> str:
+    """Walk context chain and return the root context address as a hex string."""
+    cur = expr
+    for _ in range(20):
+        for get_parent in _PARENT_POINTERS:
+            try:
+                next_expr = get_parent(cur)
+                client.eval_variable(goroutine_id, frame_id, next_expr)
+                cur = next_expr
+                break
+            except Exception:
+                continue
+        else:
+            try:
+                v = (client.eval_variable(goroutine_id, frame_id, cur).get("Variable") or {})
+                addr = v.get("addr", 0)
+                return f"0x{addr:x}" if addr else "?"
+            except Exception:
+                return "?"
+    return "?"
+
+
+def _collect_context(
+        client: DelveClient,
+        goroutine_id: int,
+        frame_id: int,
+        func_name: str,
+) -> dict | None:
+    """Return a dict describing the context found in this frame, or None."""
+    all_vars = get_all_frame_vars(client, goroutine_id, frame_id)
+
+    for v in all_vars:
+        ty = v.get("type", "")
+        if ty.lstrip("*") in CONTEXT_TYPES:
+            return {
+                "frame_index": frame_id,
+                "func_name": func_name,
+                "source": v.get("name"),
+                "type": ty,
+                "root_addr": _collect_root_context_addr(client, goroutine_id, frame_id, v.get("name")),
+            }
+
+    for v in all_vars:
+        if v.get("type", "") in ("*net/http.Request", "net/http.Request"):
+            vname = v.get("name", "")
+            try:
+                r = client.eval_variable(goroutine_id, frame_id, f"{vname}.ctx")
+                ctx_v = r.get("Variable") or {}
+                if ctx_v.get("type"):
+                    return {
+                        "frame_index": frame_id,
+                        "func_name": func_name,
+                        "source": f"{vname}.ctx",
+                        "type": ctx_v.get("type"),
+                        "root_addr": _collect_root_context_addr(client, goroutine_id, frame_id, f"{vname}.ctx"),
+                    }
+            except Exception:
+                pass
+
+    for v in all_vars:
+        if v.get("type", "") in ("*net/http.response", "net/http.response"):
+            vname = v.get("name", "")
+            try:
+                r = client.eval_variable(goroutine_id, frame_id, f"{vname}.req.ctx")
+                ctx_v = r.get("Variable") or {}
+                if ctx_v.get("type"):
+                    return {
+                        "frame_index": frame_id,
+                        "func_name": func_name,
+                        "source": f"{vname}.req.ctx",
+                        "type": ctx_v.get("type"),
+                        "root_addr": _collect_root_context_addr(client, goroutine_id, frame_id, f"{vname}.req.ctx"),
+                    }
+            except Exception:
+                pass
+
+    for v in all_vars:
+        if v.get("type", "") in ("net/http.requestAndChan", "*net/http.requestAndChan"):
+            vname = v.get("name", "")
+            try:
+                r = client.eval_variable(goroutine_id, frame_id, f"{vname}.treq.Request.ctx")
+                ctx_v = r.get("Variable") or {}
+                if ctx_v.get("type"):
+                    return {
+                        "frame_index": frame_id,
+                        "func_name": func_name,
+                        "source": f"{vname}.treq.Request.ctx",
+                        "type": ctx_v.get("type"),
+                        "root_addr": _collect_root_context_addr(client, goroutine_id, frame_id, f"{vname}.treq.Request.ctx"),
+                    }
+            except Exception:
+                pass
+
+    return None
+
+
+def collect_context(client: DelveClient, goroutine_id: int) -> dict | None:
+    """Search the stack and return a dict with context info, or None if not found."""
+    try:
+        result = client.stacktrace(goroutine_id)
+        frames = result.get("Locations") or []
+    except Exception:
+        return None
+
+    frames_visited = []
+    for i, frame in enumerate(frames):
+        func_obj  = frame.get("function") or {}
+        func_name = func_obj.get("name", "<unknown>")
+        frames_visited.append({"index": i, "func": func_name,
+                                "file": frame.get("file", ""),
+                                "line": frame.get("line", 0)})
+        ctx = _collect_context(client, goroutine_id, i, func_name)
+        if ctx is not None:
+            ctx["frames_searched"] = frames_visited
+            return ctx
+
+    return {"frames_searched": frames_visited}
+
 
 """
 Entry-point for the Delve client.
@@ -230,8 +354,15 @@ def main() -> None:
         default="localhost:2345",
         help="Delve headless server address (default: localhost:2345)"
     )
+    parser.add_argument(
+        "--output",
+        metavar="FILE",
+        help="Path to a JSON Lines file to append events to (one JSON object per line)"
+    )
     args = parser.parse_args()
     host, _, port_str = args.addr.rpartition(":")
+
+    out_file = open(args.output, "a") if args.output else None
 
     try:
         client = DelveClient(host or "localhost", int(port_str))
@@ -251,6 +382,8 @@ def main() -> None:
             state = result.get("State") or {}
         except KeyboardInterrupt:
             print("\nStopping.")
+            if out_file:
+                out_file.close()
             break
         except Exception as e:
             sys.exit(f"Error continuing execution: {e}")
@@ -291,15 +424,36 @@ def main() -> None:
         # Handle breakpoint: get message
         if bp_id in http_bp_ids.req_receive_bp_ids:
             print_http_request_recvd(client, goroutine_id)
+            msg_data = collect_http_request_recvd(client, goroutine_id) if out_file else None
         elif bp_id in http_bp_ids.req_send_bp_ids:
             print_http_request_sent(client, goroutine_id)
+            msg_data = collect_http_request_sent(client, goroutine_id) if out_file else None
         elif bp_id in http_bp_ids.resp_send_bp_ids:
             print_http_response_sent(client, goroutine_id)
+            msg_data = collect_http_response_sent(client, goroutine_id) if out_file else None
         elif bp_id in http_bp_ids.resp_recv_bp_ids:
             print_http_response_recvd(client, goroutine_id)
+            msg_data = collect_http_response_recvd(client, goroutine_id) if out_file else None
+        else:
+            msg_data = None
 
         # Handle breakpoint: get context
         find_and_print_context(client, goroutine_id)
+        ctx_data = collect_context(client, goroutine_id) if out_file else None
+
+        # Write event to JSON Lines output file
+        if out_file is not None:
+            event = {
+                "kind": kind,
+                "goroutine_id": goroutine_id,
+                "thread_id": thread.get("id"),
+                "file": thread.get("file"),
+                "line": thread.get("line"),
+                "message": msg_data,
+                "context": ctx_data,
+            }
+            out_file.write(json.dumps(event) + "\n")
+            out_file.flush()
 
         # Newline before resuming execution
         print()
